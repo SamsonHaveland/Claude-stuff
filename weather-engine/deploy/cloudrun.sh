@@ -94,6 +94,17 @@ if [[ -n "$ANTHROPIC" ]]; then
 else
   echo "    no ANTHROPIC_API_KEY in .env (plain-English summary will be off)"
 fi
+# Callsheet Engine: its access key, and the Google Maps key used to find the set and nearest hospital.
+# Both live only in Secret Manager (created in the Google Cloud console or with gcloud, never in .env).
+for pair in "WEATHER_ENGINE_API_KEY=callsheet-api-key" "GOOGLE_MAPS_KEY=google-maps-key"; do
+  if gcloud secrets describe "${pair#*=}" --project "$PROJECT_ID" >/dev/null 2>&1; then
+    gcloud secrets add-iam-policy-binding "${pair#*=}" --project "$PROJECT_ID" \
+      --member "serviceAccount:${SA_EMAIL}" --role roles/secretmanager.secretAccessor >/dev/null
+    SECRETS+=("${pair}:latest")
+  else
+    echo "    no ${pair#*=} secret (Callsheet Engine lookups will be off)"
+  fi
+done
 
 if gcloud secrets describe app-password --project "$PROJECT_ID" >/dev/null 2>&1 && [[ "${NEW_PASSWORD:-}" != "1" ]]; then
   echo "    keeping the existing app password (to change it: NEW_PASSWORD=1 bash deploy/cloudrun.sh ${PROJECT_ID})"

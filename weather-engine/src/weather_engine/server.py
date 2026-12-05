@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import ai, auth, report
+from . import ai, auth, callsheet, report
 from .config import resolve_candidates
 from .forecast import run_forecast
 from .sources import observations
@@ -136,11 +136,29 @@ def api_summary(body: dict) -> dict:
     return {"summary": ai.summarize(body)}
 
 
+def api_callsheet_day(q: dict[str, list[str]]) -> dict:
+    """Set address + shoot date -> spot, sun, nearest hospital and weather, for Callsheet Engine."""
+    from datetime import date
+
+    raw = q.get("date", [""])[0].strip()
+    try:
+        on = date.fromisoformat(raw)
+    except ValueError:
+        raise ValueError("date must look like 2026-12-06") from None
+    return callsheet.shoot_day(q.get("address", [""])[0], on)
+
+
+def api_callsheet_suggest(q: dict[str, list[str]]) -> dict:
+    return {"suggestions": callsheet.suggest(q.get("q", [""])[0])}
+
+
 ROUTES = {"/api/forecast": api_forecast, "/api/stations": api_stations, "/api/config": api_config,
-          "/api/backfill": api_backfill}
+          "/api/backfill": api_backfill, "/api/callsheet/day": api_callsheet_day,
+          "/api/callsheet/suggest": api_callsheet_suggest}
 POST_ROUTES = {"/api/summary": api_summary}
 MAX_POST_BYTES = 256_000
 PUBLIC_API = {"/api/config", "/api/login"}  # reachable without logging in
+KEY_API = {"/api/callsheet/day", "/api/callsheet/suggest"}  # also open to Callsheet Engine's access key
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -158,12 +176,16 @@ class Handler(BaseHTTPRequestHandler):
             self._json(route(parse_qs(url.query)))
         except ValueError as e:
             self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+        except callsheet.MapsError as e:
+            self._json({"error": str(e)}, HTTPStatus.BAD_GATEWAY)
         except Exception as e:  # upstream service failures etc.
             log.exception("request failed: %s", self.path)
             self._json({"error": f"Forecast failed: {e}"}, HTTPStatus.BAD_GATEWAY)
 
     def _authorized(self, path: str) -> bool:
         if path in PUBLIC_API or auth.is_authenticated(self.headers.get("Cookie")):
+            return True
+        if path in KEY_API and callsheet.key_ok(self.headers.get("Authorization")):
             return True
         self._json({"error": "Please log in.", "login_required": True}, HTTPStatus.UNAUTHORIZED)
         return False
